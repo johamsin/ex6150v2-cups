@@ -1,0 +1,44 @@
+name: Build EX6150v2 OpenWrt with CUPS
+on: [workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev file wget zstd
+
+      - name: Compile CUPS via OpenWrt 25.12.6 SDK
+        run: |
+          wget -q https://openwrt.org
+          tar --use-compress-program=unzstd -xf openwrt-sdk-25.12.6-*.tar.zst
+          cd openwrt-sdk-25.12.6-*
+          cp feeds.conf.default feeds.conf
+          echo "src-git cups https://github.com" >> feeds.conf
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a -p cups
+          make defconfig
+          echo "CONFIG_PACKAGE_libcups=m" >> .config
+          echo "CONFIG_PACKAGE_cups=m" >> .config
+          make defconfig
+          make package/cups/compile -j$(nproc)
+
+      - name: Build EX6150v2 Image via ImageBuilder
+        run: |
+          wget -q https://openwrt.org
+          tar --use-compress-program=unzstd -xf openwrt-imagebuilder-25.12.6-*.tar.zst
+          cd openwrt-imagebuilder-25.12.6-*
+          mkdir -p packages
+          cp ../openwrt-sdk-25.12.6-*/bin/packages/arm_cortex-a7_neon-vfpv4/cups/*.apk packages/
+          make image PROFILE="netgear_ex6150v2" \
+            PACKAGES="-ppp -ppp-mod-pppoe -firewall4 -nftables -kmod-nft-offload -dnsmasq -odhcp6c -odhcpd-ipv6only -umdns -luci -luci-ssl avahi-daemon libcups cups"
+
+      - name: Upload Firmware Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ex6150v2-airprint-firmware
+          path: openwrt-imagebuilder-25.12.6-*/bin/targets/ipq40xx/generic/openwrt-25.12.6-ipq40xx-generic-netgear_ex6150v2-squashfs-*
