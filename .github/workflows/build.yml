@@ -11,6 +11,7 @@ jobs:
       - name: Compile CUPS
         run: |
           set -e
+          cd /builder
           cp feeds.conf.default feeds.conf
           echo "src-git cups https://github.com" >> feeds.conf
           ./scripts/feeds update -a
@@ -40,11 +41,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: cups-apks
-          path: packages
+          path: /builder/packages
 
       - name: Build minimal EX6150v2 image
         run: |
           set -e
+          cd /builder
           make image PROFILE="netgear_ex6150v2" \
             PACKAGES="-ppp -ppp-mod-pppoe -firewall4 -nftables -kmod-nft-offload -dnsmasq -odhcp6c -odhcpd-ipv6only -umdns -luci -luci-ssl avahi-daemon libcups cups"
           mkdir -p /__w/firmware-out
