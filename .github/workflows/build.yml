@@ -12,17 +12,17 @@ jobs:
         run: |
           set -e
           cd /builder
-          cp feeds.conf.default feeds.conf
-          echo "src-git cups https://github.com" >> feeds.conf
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a -p cups
+          ./scripts/feeds update packages
+          ./scripts/feeds install libcups
+          git clone --depth=1 https://github.com package/cups-feed
+          rm -rf package/cups-feed/libcups
           make defconfig
           echo "CONFIG_PACKAGE_libcups=m" >> .config
           echo "CONFIG_PACKAGE_cups=m" >> .config
           make defconfig
-          make package/cups/compile -j$(nproc)
+          make package/cups-feed/cups/compile -j$(nproc) V=s
           mkdir -p /__w/cups-pkgs
-          cp bin/packages/arm_cortex-a7_neon-vfpv4/cups/*.apk /__w/cups-pkgs/
+          find bin/packages -name "*.apk" -exec cp {} /__w/cups-pkgs/ \;
 
       - name: Upload compiled CUPS packages
         uses: actions/upload-artifact@v4
