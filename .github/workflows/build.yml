@@ -8,7 +8,7 @@ jobs:
       image: ghcr.io/openwrt/sdk:ipq40xx-generic-25.12.6
       options: --user root
     steps:
-      - name: Prepare feeds and CUPS Makefile
+      - name: Prepare feeds and extend OpenWrt libcups Makefile for cupsd
         run: |
           set -e
           cd /builder
@@ -16,18 +16,10 @@ jobs:
           ./scripts/feeds install zlib libusb-1.0 libpng libjpeg-turbo libstdcpp openssl libcups
 
           mkdir -p package/cups/files
-          cat << 'EOF' > package/cups/Makefile
-          include $(TOPDIR)/rules.mk
+          cp -r feeds/packages/libs/libcups/* package/cups/
 
-          PKG_NAME:=cups
-          PKG_VERSION:=2.4.20
-          PKG_RELEASE:=1
-
-          PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION)-source.tar.gz
-          PKG_SOURCE_URL:=https://github.com
-          PKG_HASH:=ab4d9cd7f3e58060091d2b24972223d6401675f11c49b65abf4f6ef31dea22ff
-
-          include $(INCLUDE_DIR)/package.mk
+          # Add cupsd daemon package definition on top of OpenWrt's working libcups Makefile
+          cat << 'EOF' >> package/cups/Makefile
 
           define Package/cups
             SECTION:=net
@@ -37,46 +29,21 @@ jobs:
             DEPENDS:=+libcups +libopenssl +libstdcpp +libusb-1.0 +zlib
           endef
 
-          CONFIGURE_ARGS += \
-            --with-tls=openssl \
-            --disable-dbus \
-            --disable-pam \
-            --disable-perl \
-            --disable-python \
-            --disable-java \
-            --disable-php \
-            --disable-gssapi \
-            --disable-avahi \
-            --disable-dnssd \
-            --disable-systemd \
-            --disable-launchd \
-            --without-rcdir \
-            --without-icondir \
-            --without-menudir \
-            --with-cups-user=nobody \
-            --with-cups-group=nogroup
-
-          define Build/Compile
-          	$(MAKE) -C $(PKG_BUILD_DIR) \
-          		$(TARGET_CONFIGURE_OPTS) \
-          		CFLAGS="$(TARGET_CFLAGS) -I$(STAGING_DIR)/usr/include" \
-          		LDFLAGS="$(TARGET_LDFLAGS) -L$(STAGING_DIR)/usr/lib" \
-          		BUILDROOT="$(PKG_INSTALL_DIR)" \
-          		all install
-          endef
-
           define Package/cups/install
           	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/bin $(1)/usr/lib/cups $(1)/etc/cups $(1)/etc/init.d
           	$(CP) $(PKG_INSTALL_DIR)/usr/sbin/cupsd $(1)/usr/sbin/
           	$(CP) $(PKG_INSTALL_DIR)/usr/sbin/cupsctl $(1)/usr/sbin/
           	$(CP) $(PKG_INSTALL_DIR)/usr/bin/lp* $(1)/usr/bin/ || true
-          	$(CP) $(PKG_INSTALL_DIR)/usr/lib/cups/* $(1)/usr/lib/cups/
-          	$(CP) $(PKG_INSTALL_DIR)/etc/cups/* $(1)/etc/cups/
+          	$(CP) $(PKG_INSTALL_DIR)/usr/lib/cups/* $(1)/usr/lib/cups/ || true
+          	$(CP) $(PKG_INSTALL_DIR)/etc/cups/* $(1)/etc/cups/ || true
           	$(INSTALL_BIN) ./files/cupsd.init $(1)/etc/init.d/cupsd
           endef
 
           $(eval $(call BuildPackage,cups))
           EOF
+
+          # Remove --disable-scheduler / --without-daemons flags if present in libcups Makefile so cupsd builds
+          sed -i 's/--disable-scheduler//g; s/--disable-daemon//g; s/--without-rcdir//g' package/cups/Makefile
 
           cat << 'EOF' > package/cups/files/cupsd.init
           #!/bin/sh /etc/rc.common
@@ -97,11 +64,16 @@ jobs:
         run: |
           set -e
           cd /builder
+          cat << 'EOF' > .config
+          CONFIG_TARGET_ipq40xx=y
+          CONFIG_TARGET_ipq40xx_generic=y
+          CONFIG_ALL_KMODS=n
+          CONFIG_ALL_NONSHARED=n
+          CONFIG_PACKAGE_libcups=m
+          CONFIG_PACKAGE_cups=m
+          EOF
           make defconfig
-          echo "CONFIG_PACKAGE_libcups=m" >> .config
-          echo "CONFIG_PACKAGE_cups=m" >> .config
-          make defconfig
-          make package/cups/compile -j$(nproc) V=s
+          make package/cups/compile -j$(nproc) > /tmp/build.log 2>&1 || (tail -n 60 /tmp/build.log && exit 1)
           mkdir -p /__w/cups-pkgs
           find bin/packages -name "*.apk" -exec cp {} /__w/cups-pkgs/ \;
 
