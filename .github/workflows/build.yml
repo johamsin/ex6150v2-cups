@@ -8,7 +8,7 @@ jobs:
       image: ghcr.io/openwrt/sdk:ipq40xx-generic-25.12.6
       options: --user root
     steps:
-      - name: Prepare feeds and build full CUPS daemon package
+      - name: Prepare feeds and build slim CUPS daemon package
         run: |
           set -e
           cd /builder
@@ -44,14 +44,14 @@ jobs:
           			STRIP="/bin/true" \
           			all install || exit 1; \
           	done
-          	$(INSTALL_DIR) $(1)/usr/lib $(1)/usr/sbin $(1)/usr/bin $(1)/usr/lib/cups $(1)/etc/cups $(1)/etc/init.d $(1)/usr/share/cups
+          	$(INSTALL_DIR) $(1)/usr/lib $(1)/usr/sbin $(1)/usr/lib/cups/backend $(1)/usr/lib/cups/daemon $(1)/etc/cups $(1)/etc/init.d $(1)/usr/share/cups
           	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libcups*.so* $(1)/usr/lib/
           	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/cupsd $(1)/usr/sbin/
-          	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/cupsctl $(1)/usr/sbin/
-          	$(CP) $(PKG_INSTALL_DIR)/usr/bin/lp* $(1)/usr/bin/ || true
-          	$(CP) $(PKG_INSTALL_DIR)/usr/lib/cups/. $(1)/usr/lib/cups/ || true
+          	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/cups/backend/socket $(1)/usr/lib/cups/backend/
+          	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/cups/backend/ipp $(1)/usr/lib/cups/backend/
+          	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/cups/daemon/cups-exec $(1)/usr/lib/cups/daemon/
           	$(CP) $(PKG_INSTALL_DIR)/etc/cups/. $(1)/etc/cups/ || true
-          	$(CP) $(PKG_INSTALL_DIR)/usr/share/cups/. $(1)/usr/share/cups/ || true
+          	$(CP) $(PKG_INSTALL_DIR)/usr/share/cups/mime $(1)/usr/share/cups/ || true
           	$(INSTALL_BIN) ./files/cupsd.init $(1)/etc/init.d/cupsd
           	test -x $(1)/usr/sbin/cupsd
           endef
@@ -261,4 +261,3 @@ jobs:
               <txt-record>note=HP P4014</txt-record>
               <txt-record>product=(GPL Ghostscript)</txt-record>
               <txt-record>printer-state=3</txt-record>
-              <txt-record>printer-type=0x801046</txt-record>
