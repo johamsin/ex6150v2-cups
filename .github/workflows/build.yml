@@ -19,14 +19,17 @@ jobs:
           cp -r feeds/packages/libs/libcups/* package/cups/
           ./scripts/feeds uninstall libcups
 
+          # Ensure Makedefs builds scheduler, backend, systemv, conf, and data
+          sed -i 's/--disable-scheduler//g; s/--disable-daemon//g' package/cups/Makefile
+
           cat << 'EOF' >> package/cups/Makefile
 
           define Build/Compile
+          	sed -i 's/^BUILDDIRS.*/BUILDDIRS = cups filter backend scheduler systemv conf data/' $(PKG_BUILD_DIR)/Makedefs
           	$(MAKE) -C $(PKG_BUILD_DIR) \
           		$(TARGET_CONFIGURE_OPTS) \
           		DSTROOT="$(PKG_INSTALL_DIR)" \
           		STRIP="/bin/true" \
-          		BUILDDIRS="cups filter backend scheduler systemv conf data" \
           		all install
           endef
 
@@ -40,9 +43,9 @@ jobs:
 
           define Package/cups/install
           	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/bin $(1)/usr/lib/cups $(1)/etc/cups $(1)/etc/init.d $(1)/usr/share/cups
-          	$(CP) $(PKG_INSTALL_DIR)/usr/sbin/cupsd $(1)/usr/sbin/
-          	$(CP) $(PKG_INSTALL_DIR)/usr/sbin/cupsctl $(1)/usr/sbin/
-          	$(CP) $(PKG_INSTALL_DIR)/usr/bin/lp* $(1)/usr/bin/ || true
+          	find $(PKG_INSTALL_DIR) -name "cupsd" -exec cp -fpR {} $(1)/usr/sbin/ \;
+          	find $(PKG_INSTALL_DIR) -name "cupsctl" -exec cp -fpR {} $(1)/usr/sbin/ \;
+          	find $(PKG_INSTALL_DIR) -name "lp*" -type f -exec cp -fpR {} $(1)/usr/bin/ \; || true
           	$(CP) $(PKG_INSTALL_DIR)/usr/lib/cups/* $(1)/usr/lib/cups/ || true
           	$(CP) $(PKG_INSTALL_DIR)/etc/cups/* $(1)/etc/cups/ || true
           	$(CP) $(PKG_INSTALL_DIR)/usr/share/cups/* $(1)/usr/share/cups/ || true
