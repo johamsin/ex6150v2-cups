@@ -36,12 +36,14 @@ jobs:
             SECTION:=net
             CATEGORY:=Network
             SUBMENU:=Printing
-            TITLE:=Common UNIX Printing System (CUPS daemon)
-            DEPENDS:=+libcups +libcupsimage +libopenssl +libstdcpp +libusb-1.0 +zlib
+            TITLE:=Common UNIX Printing System (CUPS daemon + libraries)
+            DEPENDS:=+libopenssl +libstdcpp +libusb-1.0 +zlib +libpng +libjpeg-turbo
+            PROVIDES:=libcups libcupsimage
           endef
 
           define Package/cups/install
-          	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/bin $(1)/usr/lib/cups $(1)/etc/cups $(1)/etc/init.d $(1)/usr/share/cups
+          	$(INSTALL_DIR) $(1)/usr/lib $(1)/usr/sbin $(1)/usr/bin $(1)/usr/lib/cups $(1)/etc/cups $(1)/etc/init.d $(1)/usr/share/cups
+          	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libcups*.so* $(1)/usr/lib/
           	find $(PKG_INSTALL_DIR) -name "cupsd" -exec cp -fpR {} $(1)/usr/sbin/ \;
           	find $(PKG_INSTALL_DIR) -name "cupsctl" -exec cp -fpR {} $(1)/usr/sbin/ \;
           	find $(PKG_INSTALL_DIR) -name "lp*" -type f -exec cp -fpR {} $(1)/usr/bin/ \; || true
@@ -78,17 +80,12 @@ jobs:
           CONFIG_TARGET_ipq40xx_generic=y
           CONFIG_ALL_KMODS=n
           CONFIG_ALL_NONSHARED=n
-          CONFIG_PACKAGE_libcups=m
-          CONFIG_PACKAGE_libcupsimage=m
           CONFIG_PACKAGE_cups=m
           EOF
           make defconfig
-          sed -i 's/# CONFIG_PACKAGE_libcups is not set/CONFIG_PACKAGE_libcups=m/g' .config
-          sed -i 's/# CONFIG_PACKAGE_libcupsimage is not set/CONFIG_PACKAGE_libcupsimage=m/g' .config
-          sed -i 's/# CONFIG_PACKAGE_cups is not set/CONFIG_PACKAGE_cups=m/g' .config
           make package/cups/compile -j1 V=s
           mkdir -p /__w/cups-pkgs
-          find bin/packages -name "*.apk" -exec cp {} /__w/cups-pkgs/ \;
+          find bin/packages -name "cups-*.apk" -exec cp {} /__w/cups-pkgs/ \;
 
       - name: Upload compiled CUPS packages
         uses: actions/upload-artifact@v4
@@ -114,7 +111,7 @@ jobs:
           set -e
           cd /builder
           make image PROFILE="netgear_ex6150v2" \
-            PACKAGES="-ppp -ppp-mod-pppoe -firewall4 -nftables -kmod-nft-offload -dnsmasq -odhcp6c -odhcpd-ipv6only -umdns -luci -luci-ssl avahi-daemon libcups libcupsimage cups"
+            PACKAGES="-ppp -ppp-mod-pppoe -firewall4 -nftables -kmod-nft-offload -dnsmasq -odhcp6c -odhcpd-ipv6only -umdns -luci -luci-ssl avahi-daemon cups"
           mkdir -p /__w/firmware-out
           cp bin/targets/ipq40xx/generic/openwrt-25.12.6-ipq40xx-generic-netgear_ex6150v2-squashfs-* /__w/firmware-out/
 
