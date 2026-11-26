@@ -13,7 +13,7 @@ jobs:
           set -e
           cd /builder
           ./scripts/feeds update base packages
-          ./scripts/feeds install zlib libusb-1.0 libpng libjpeg-turbo libstdcpp libcups
+          ./scripts/feeds install zlib libusb-1.0 libpng libjpeg-turbo libstdcpp openssl libcups
 
           mkdir -p package/cups/files
           cat << 'EOF' > package/cups/Makefile
@@ -34,10 +34,11 @@ jobs:
             CATEGORY:=Network
             SUBMENU:=Printing
             TITLE:=Common UNIX Printing System (CUPS daemon)
-            DEPENDS:=+libcups +libstdcpp +libusb-1.0 +zlib
+            DEPENDS:=+libcups +libopenssl +libstdcpp +libusb-1.0 +zlib
           endef
 
           CONFIGURE_ARGS += \
+            --with-tls=openssl \
             --disable-dbus \
             --disable-pam \
             --disable-perl \
