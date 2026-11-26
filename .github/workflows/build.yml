@@ -17,6 +17,7 @@ jobs:
 
           mkdir -p package/cups/files
           cp -r feeds/packages/libs/libcups/* package/cups/
+          ./scripts/feeds uninstall libcups
 
           cat << 'EOF' >> package/cups/Makefile
 
@@ -80,7 +81,7 @@ jobs:
           CONFIG_PACKAGE_cups=m
           EOF
           make defconfig
-          make package/cups/compile -j$(nproc) > /tmp/build.log 2>&1 || (tail -n 80 /tmp/build.log && exit 1)
+          make package/cups/compile -j1 V=s
           mkdir -p /__w/cups-pkgs
           find bin/packages -name "*.apk" -exec cp {} /__w/cups-pkgs/ \;
 
