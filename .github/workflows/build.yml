@@ -20,12 +20,12 @@ jobs:
           include $(TOPDIR)/rules.mk
 
           PKG_NAME:=cups
-          PKG_VERSION:=2.4.11
+          PKG_VERSION:=2.4.20
           PKG_RELEASE:=1
 
           PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION)-source.tar.gz
           PKG_SOURCE_URL:=https://github.com
-          PKG_HASH:=skip
+          PKG_HASH:=ab4d9cd7f3e58060091d2b24972223d6401675f11c49b65abf4f6ef31dea22ff
 
           include $(INCLUDE_DIR)/package.mk
 
