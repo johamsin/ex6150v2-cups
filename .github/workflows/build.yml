@@ -19,39 +19,7 @@ jobs:
           cp -r feeds/packages/libs/libcups/* package/cups/
           ./scripts/feeds uninstall libcups
 
-          # Strip any configure flags in libcups Makefile that disable the scheduler or daemons
-          sed -i 's/--disable-[a-z-]*//g; s/--without-[a-z-]*//g' package/cups/Makefile
-
           cat << 'EOF' >> package/cups/Makefile
-
-          CONFIGURE_ARGS += \
-            --with-tls=openssl \
-            --disable-dbus \
-            --disable-pam \
-            --disable-perl \
-            --disable-python \
-            --disable-java \
-            --disable-php \
-            --disable-gssapi \
-            --disable-avahi \
-            --disable-dnssd \
-            --disable-systemd \
-            --disable-launchd \
-            --with-cups-user=nobody \
-            --with-cups-group=nogroup
-
-          define Build/Compile
-          	$(MAKE) -C $(PKG_BUILD_DIR) \
-          		$(TARGET_CONFIGURE_OPTS) \
-          		BUILDDIRS="cups filter backend scheduler systemv conf data" \
-          		all
-          	$(MAKE) -C $(PKG_BUILD_DIR) \
-          		$(TARGET_CONFIGURE_OPTS) \
-          		BUILDDIRS="cups filter backend scheduler systemv conf data" \
-          		DSTROOT="$(PKG_INSTALL_DIR)" \
-          		STRIP="/bin/true" \
-          		install
-          endef
 
           define Package/cups
             SECTION:=net
@@ -63,6 +31,13 @@ jobs:
           endef
 
           define Package/cups/install
+          	for dir in scheduler backend systemv conf data; do \
+          		$(MAKE) -C $(PKG_BUILD_DIR)/$$dir \
+          			$(TARGET_CONFIGURE_OPTS) \
+          			DSTROOT="$(PKG_INSTALL_DIR)" \
+          			STRIP="/bin/true" \
+          			all install; \
+          	done
           	$(INSTALL_DIR) $(1)/usr/lib $(1)/usr/sbin $(1)/usr/bin $(1)/usr/lib/cups $(1)/etc/cups $(1)/etc/init.d $(1)/usr/share/cups
           	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libcups*.so* $(1)/usr/lib/
           	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/cupsd $(1)/usr/sbin/
