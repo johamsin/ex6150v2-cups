@@ -79,7 +79,7 @@ jobs:
           CONFIG_PACKAGE_cups=m
           EOF
           make defconfig
-          make package/cups/compile -j$(nproc)
+          make package/cups/compile -j$(nproc) || make package/cups/compile -j1 V=s
 
           mkdir -p /__w/cups-pkgs
           find bin/packages -name "cups-*.apk" -exec cp {} /__w/cups-pkgs/ \;
