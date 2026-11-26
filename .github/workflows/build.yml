@@ -1,4 +1,4 @@
-name: Build EX6150v2 OpenWrt with CUPS
+name: Build Pre-Configured EX6150v2 AirPrint Firmware
 on: [workflow_dispatch]
 
 jobs:
@@ -65,7 +65,8 @@ jobs:
           USE_PROCD=1
 
           start_service() {
-          	mkdir -p /tmp/cups /var/log/cups /var/cache/cups /var/run/cups
+          	mkdir -p /tmp/cups /tmp/cups/cache /tmp/cups/state /var/log/cups /var/cache/cups /var/run/cups
+          	chmod 777 /tmp/cups
           	procd_open_instance
           	procd_set_param command /usr/sbin/cupsd -f
           	procd_set_param respawn
@@ -92,3 +93,172 @@ jobs:
         with:
           name: cups-apks
           path: /__w/cups-pkgs/*.apk
+
+  build-image:
+    needs: build-cups
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/openwrt/imagebuilder:ipq40xx-generic-25.12.6
+      options: --user root
+    steps:
+      - name: Download compiled CUPS package
+        uses: actions/download-artifact@v4
+        with:
+          name: cups-apks
+          path: /builder/packages
+
+      - name: Bake custom AirPrint, CUPS, and 5G Wi-Fi bridge configs into rootfs
+        run: |
+          set -e
+          mkdir -p /builder/custom-files/etc/cups \
+                   /builder/custom-files/etc/avahi/services \
+                   /builder/custom-files/etc/uci-defaults
+
+          # 1. CUPS RAM spooling & paths
+          cat << 'EOF' > /builder/custom-files/etc/cups/cups-files.conf
+          User nobody
+          Group nogroup
+          SystemGroup root
+          TempDir /tmp/cups
+          RequestRoot /tmp/cups
+          CacheDir /tmp/cups/cache
+          StateDir /tmp/cups/state
+          AccessLog /tmp/cups/access_log
+          ErrorLog /tmp/cups/error_log
+          PageLog /tmp/cups/page_log
+          ServerRoot /etc/cups
+          DataDir /usr/share/cups
+          DocumentRoot /usr/share/doc/cups
+          ServerBin /usr/lib/cups
+          EOF
+
+          # 2. CUPS daemon config (Port 631, no duplicate Bonjour broadcast, no forced TLS)
+          cat << 'EOF' > /builder/custom-files/etc/cups/cupsd.conf
+          LogLevel warn
+          MaxLogSize 0
+          Port 631
+          ServerAlias *
+          Listen /var/run/cups/cups.sock
+          Browsing Off
+          BrowseLocalProtocols none
+          DefaultAuthType Basic
+          WebInterface Yes
+          DefaultEncryption Never
+
+          <Location />
+            Order allow,deny
+            Allow all
+          </Location>
+
+          <Location /admin>
+            Order allow,deny
+            Allow all
+          </Location>
+
+          <Location /admin/conf>
+            AuthType Default
+            Require user @SYSTEM
+            Order allow,deny
+            Allow all
+          </Location>
+
+          <Policy default>
+            JobPrivateAccess default
+            JobPrivateValues default
+            SubscriptionPrivateAccess default
+            SubscriptionPrivateValues default
+            <Limit Create-Job Print-Job Print-URI Validate-Job>
+              Order deny,allow
+            </Limit>
+            <Limit Send-Document Send-URI Hold-Job Release-Job Restart-Job Purge-Jobs Set-Job-Attributes Create-Job-Subscription Renew-Subscription Cancel-Subscription Get-Notifications Reprocess-Job Cancel-Current-Job Suspend-Current-Job Resume-Job Cancel-My-Jobs Close-Job CUPS-Move-Job CUPS-Get-Document>
+              Require user @OWNER @SYSTEM
+              Order deny,allow
+            </Limit>
+            <Limit CUPS-Add-Modify-Printer CUPS-Delete-Printer CUPS-Add-Modify-Class CUPS-Delete-Class CUPS-Set-Default CUPS-Get-Devices>
+              AuthType Default
+              Require user @SYSTEM
+              Order deny,allow
+            </Limit>
+            <Limit Pause-Printer Resume-Printer Enable-Printer Disable-Printer Pause-Printer-After-Current-Job Hold-New-Jobs Release-Held-New-Jobs Deactivate-Printer Activate-Printer Restart-Printer Shutdown-Printer Startup-Printer Promote-Job Schedule-Job-After Cancel-Jobs CUPS-Accept-Jobs CUPS-Reject-Jobs>
+              AuthType Default
+              Require user @SYSTEM
+              Order deny,allow
+            </Limit>
+            <Limit Cancel-Job CUPS-Authenticate-Job>
+              Require user @OWNER @SYSTEM
+              Order deny,allow
+            </Limit>
+            <Limit All>
+              Order deny,allow
+            </Limit>
+          </Policy>
+          EOF
+
+          # 3. Pre-configured HP P4014 queue pointing to Ethernet port (192.168.55.2:9100)
+          cat << 'EOF' > /builder/custom-files/etc/cups/printers.conf
+          <DefaultPrinter AirPrinter>
+          UUID urn:uuid:2c3d0299-a136-493b-8462-6932bc648840
+          Info AirPrinter
+          Location HP P4014
+          DeviceURI socket://192.168.55.2:9100
+          State Idle
+          StateTime 1764134000
+          ConfigTime 1764134000
+          Type 4
+          Accepting Yes
+          Shared Yes
+          JobSheets none none
+          QuotaPeriod 0
+          PageLimit 0
+          KLimit 0
+          OpPolicy default
+          ErrorPolicy retry-job
+          </DefaultPrinter>
+          EOF
+
+          # 4. Avahi daemon config (IPv4 only on 5 GHz Wi-Fi client phy1-sta0)
+          cat << 'EOF' > /builder/custom-files/etc/avahi/avahi-daemon.conf
+          [server]
+          use-ipv4=yes
+          use-ipv6=no
+          allow-interfaces=phy1-sta0
+          check-response-ttl=no
+          use-iff-running=no
+
+          [publish]
+          publish-addresses=yes
+          publish-hinfo=no
+          publish-workstation=no
+          publish-domain=yes
+
+          [reflector]
+          enable-reflector=no
+
+          [rlimits]
+          rlimit-core=0
+          rlimit-data=4194304
+          rlimit-fsize=0
+          rlimit-nofile=300
+          rlimit-stack=4194304
+          rlimit-nproc=3
+          EOF
+
+          # 5. Avahi AirPrint service for monochrome HP P4014
+          cat << 'EOF' > /builder/custom-files/etc/avahi/services/airprint.service
+          <?xml version="1.0" standalone='no'?>
+          <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+          <service-group>
+            <name>HP P4014</name>
+            <service>
+              <type>_ipp._tcp</type>
+              <subtype>_universal._sub._ipp._tcp</subtype>
+              <port>631</port>
+              <txt-record>txtvers=1</txt-record>
+              <txt-record>qtotal=1</txt-record>
+              <txt-record>rp=printers/AirPrinter</txt-record>
+              <txt-record>ty=HP P4014</txt-record>
+              <txt-record>adminurl=http://192.168.0</txt-record>
+              <txt-record>note=HP P4014</txt-record>
+              <txt-record>product=(GPL Ghostscript)</txt-record>
+              <txt-record>printer-state=3</txt-record>
+              <txt-record>printer-type=0x801046</txt-record>
