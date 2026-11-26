@@ -8,19 +8,99 @@ jobs:
       image: ghcr.io/openwrt/sdk:ipq40xx-generic-25.12.6
       options: --user root
     steps:
+      - name: Prepare feeds and CUPS Makefile
+        run: |
+          set -e
+          cd /builder
+          ./scripts/feeds update base packages
+          ./scripts/feeds install zlib libusb-1.0 libpng libjpeg-turbo libstdcpp libcups
+
+          mkdir -p package/cups/files
+          cat << 'EOF' > package/cups/Makefile
+          include $(TOPDIR)/rules.mk
+
+          PKG_NAME:=cups
+          PKG_VERSION:=2.4.11
+          PKG_RELEASE:=1
+
+          PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION)-source.tar.gz
+          PKG_SOURCE_URL:=https://github.com
+          PKG_HASH:=skip
+
+          include $(INCLUDE_DIR)/package.mk
+
+          define Package/cups
+            SECTION:=net
+            CATEGORY:=Network
+            SUBMENU:=Printing
+            TITLE:=Common UNIX Printing System (CUPS daemon)
+            DEPENDS:=+libcups +libstdcpp +libusb-1.0 +zlib
+          endef
+
+          CONFIGURE_ARGS += \
+            --disable-dbus \
+            --disable-pam \
+            --disable-perl \
+            --disable-python \
+            --disable-java \
+            --disable-php \
+            --disable-gssapi \
+            --disable-avahi \
+            --disable-dnssd \
+            --disable-systemd \
+            --disable-launchd \
+            --without-rcdir \
+            --without-icondir \
+            --without-menudir \
+            --with-cups-user=nobody \
+            --with-cups-group=nogroup
+
+          define Build/Compile
+          	$(MAKE) -C $(PKG_BUILD_DIR) \
+          		$(TARGET_CONFIGURE_OPTS) \
+          		CFLAGS="$(TARGET_CFLAGS) -I$(STAGING_DIR)/usr/include" \
+          		LDFLAGS="$(TARGET_LDFLAGS) -L$(STAGING_DIR)/usr/lib" \
+          		BUILDROOT="$(PKG_INSTALL_DIR)" \
+          		all install
+          endef
+
+          define Package/cups/install
+          	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/bin $(1)/usr/lib/cups $(1)/etc/cups $(1)/etc/init.d
+          	$(CP) $(PKG_INSTALL_DIR)/usr/sbin/cupsd $(1)/usr/sbin/
+          	$(CP) $(PKG_INSTALL_DIR)/usr/sbin/cupsctl $(1)/usr/sbin/
+          	$(CP) $(PKG_INSTALL_DIR)/usr/bin/lp* $(1)/usr/bin/ || true
+          	$(CP) $(PKG_INSTALL_DIR)/usr/lib/cups/* $(1)/usr/lib/cups/
+          	$(CP) $(PKG_INSTALL_DIR)/etc/cups/* $(1)/etc/cups/
+          	$(INSTALL_BIN) ./files/cupsd.init $(1)/etc/init.d/cupsd
+          endef
+
+          $(eval $(call BuildPackage,cups))
+          EOF
+
+          cat << 'EOF' > package/cups/files/cupsd.init
+          #!/bin/sh /etc/rc.common
+          START=60
+          USE_PROCD=1
+
+          start_service() {
+          	mkdir -p /tmp/cups /var/log/cups /var/cache/cups
+          	procd_open_instance
+          	procd_set_param command /usr/sbin/cupsd -f
+          	procd_set_param respawn
+          	procd_close_instance
+          }
+          EOF
+          chmod +x package/cups/files/cupsd.init
+
       - name: Compile CUPS
         run: |
           set -e
           cd /builder
-          ./scripts/feeds update packages
-          ./scripts/feeds install libcups
-          git clone --depth=1 https://github.com package/cups-feed
-          rm -rf package/cups-feed/libcups
           make defconfig
           echo "CONFIG_PACKAGE_libcups=m" >> .config
           echo "CONFIG_PACKAGE_cups=m" >> .config
           make defconfig
-          make package/cups-feed/cups/compile -j$(nproc) V=s
+          make package/cups/compile -j$(nproc) V=s
           mkdir -p /__w/cups-pkgs
           find bin/packages -name "*.apk" -exec cp {} /__w/cups-pkgs/ \;
 
