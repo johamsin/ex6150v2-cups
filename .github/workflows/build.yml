@@ -33,11 +33,12 @@ jobs:
           endef
 
           define Package/cups/install
-          	for d in scheduler backend systemv conf data; do \
+          	for d in ppdc scheduler backend systemv conf data; do \
           		$(MAKE) -C $(PKG_BUILD_DIR)/$$$$d \
           			$(TARGET_CONFIGURE_OPTS) \
           			CFLAGS="$(TARGET_CFLAGS) -I$(PKG_BUILD_DIR) -I$(STAGING_DIR)/usr/include" \
-          			LDFLAGS="$(TARGET_LDFLAGS) -L$(PKG_BUILD_DIR)/cups -L$(PKG_BUILD_DIR)/filter -L$(STAGING_DIR)/usr/lib" \
+          			CXXFLAGS="$(TARGET_CXXFLAGS) -I$(PKG_BUILD_DIR) -I$(STAGING_DIR)/usr/include" \
+          			LDFLAGS="$(TARGET_LDFLAGS) -L$(PKG_BUILD_DIR)/cups -L$(PKG_BUILD_DIR)/filter -L$(PKG_BUILD_DIR)/ppdc -L$(STAGING_DIR)/usr/lib" \
           			DSTROOT="$(PKG_INSTALL_DIR)" \
           			STRIP="/bin/true" \
           			all install || exit 1; \
