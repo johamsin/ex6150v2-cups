@@ -20,28 +20,36 @@ jobs:
 
           cat << 'EOF' >> package/cups/Makefile
 
+          define Build/Compile
+          	$(MAKE) -C $(PKG_BUILD_DIR) \
+          		$(TARGET_CONFIGURE_OPTS) \
+          		DSTROOT="$(PKG_INSTALL_DIR)" \
+          		STRIP="/bin/true" \
+          		BUILDDIRS="cups filter backend scheduler systemv conf data" \
+          		all install
+          endef
+
           define Package/cups
             SECTION:=net
             CATEGORY:=Network
             SUBMENU:=Printing
             TITLE:=Common UNIX Printing System (CUPS daemon)
-            DEPENDS:=+libcups +libopenssl +libstdcpp +libusb-1.0 +zlib
+            DEPENDS:=+libcups +libcupsimage +libopenssl +libstdcpp +libusb-1.0 +zlib
           endef
 
           define Package/cups/install
-          	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/bin $(1)/usr/lib/cups $(1)/etc/cups $(1)/etc/init.d
+          	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/bin $(1)/usr/lib/cups $(1)/etc/cups $(1)/etc/init.d $(1)/usr/share/cups
           	$(CP) $(PKG_INSTALL_DIR)/usr/sbin/cupsd $(1)/usr/sbin/
           	$(CP) $(PKG_INSTALL_DIR)/usr/sbin/cupsctl $(1)/usr/sbin/
           	$(CP) $(PKG_INSTALL_DIR)/usr/bin/lp* $(1)/usr/bin/ || true
           	$(CP) $(PKG_INSTALL_DIR)/usr/lib/cups/* $(1)/usr/lib/cups/ || true
           	$(CP) $(PKG_INSTALL_DIR)/etc/cups/* $(1)/etc/cups/ || true
+          	$(CP) $(PKG_INSTALL_DIR)/usr/share/cups/* $(1)/usr/share/cups/ || true
           	$(INSTALL_BIN) ./files/cupsd.init $(1)/etc/init.d/cupsd
           endef
 
           $(eval $(call BuildPackage,cups))
           EOF
-
-          sed -i 's/--disable-scheduler//g; s/--disable-daemon//g; s/--without-rcdir//g' package/cups/Makefile
 
           cat << 'EOF' > package/cups/files/cupsd.init
           #!/bin/sh /etc/rc.common
@@ -62,19 +70,17 @@ jobs:
         run: |
           set -e
           cd /builder
-          echo "=== libcups Makefile ==="
-          cat feeds/packages/libs/libcups/Makefile
-          echo "========================"
           cat << 'EOF' > .config
           CONFIG_TARGET_ipq40xx=y
           CONFIG_TARGET_ipq40xx_generic=y
           CONFIG_ALL_KMODS=n
           CONFIG_ALL_NONSHARED=n
           CONFIG_PACKAGE_libcups=m
+          CONFIG_PACKAGE_libcupsimage=m
           CONFIG_PACKAGE_cups=m
           EOF
           make defconfig
-          make package/cups/compile -j1 V=sc > /tmp/build.log 2>&1 || (tail -n 80 /tmp/build.log && exit 1)
+          make package/cups/compile -j$(nproc) > /tmp/build.log 2>&1 || (tail -n 80 /tmp/build.log && exit 1)
           mkdir -p /__w/cups-pkgs
           find bin/packages -name "*.apk" -exec cp {} /__w/cups-pkgs/ \;
 
@@ -102,7 +108,7 @@ jobs:
           set -e
           cd /builder
           make image PROFILE="netgear_ex6150v2" \
-            PACKAGES="-ppp -ppp-mod-pppoe -firewall4 -nftables -kmod-nft-offload -dnsmasq -odhcp6c -odhcpd-ipv6only -umdns -luci -luci-ssl avahi-daemon libcups cups"
+            PACKAGES="-ppp -ppp-mod-pppoe -firewall4 -nftables -kmod-nft-offload -dnsmasq -odhcp6c -odhcpd-ipv6only -umdns -luci -luci-ssl avahi-daemon libcups libcupsimage cups"
           mkdir -p /__w/firmware-out
           cp bin/targets/ipq40xx/generic/openwrt-25.12.6-ipq40xx-generic-netgear_ex6150v2-squashfs-* /__w/firmware-out/
 
