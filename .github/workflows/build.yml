@@ -19,7 +19,6 @@ jobs:
           cp -r feeds/packages/libs/libcups/* package/cups/
           ./scripts/feeds uninstall libcups
 
-          # Ensure Makedefs builds scheduler, backend, systemv, conf, and data
           sed -i 's/--disable-scheduler//g; s/--disable-daemon//g' package/cups/Makefile
 
           cat << 'EOF' >> package/cups/Makefile
@@ -84,6 +83,9 @@ jobs:
           CONFIG_PACKAGE_cups=m
           EOF
           make defconfig
+          sed -i 's/# CONFIG_PACKAGE_libcups is not set/CONFIG_PACKAGE_libcups=m/g' .config
+          sed -i 's/# CONFIG_PACKAGE_libcupsimage is not set/CONFIG_PACKAGE_libcupsimage=m/g' .config
+          sed -i 's/# CONFIG_PACKAGE_cups is not set/CONFIG_PACKAGE_cups=m/g' .config
           make package/cups/compile -j1 V=s
           mkdir -p /__w/cups-pkgs
           find bin/packages -name "*.apk" -exec cp {} /__w/cups-pkgs/ \;
