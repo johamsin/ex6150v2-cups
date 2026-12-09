@@ -8,7 +8,7 @@ jobs:
       image: ghcr.io/openwrt/sdk:ipq40xx-generic-25.12.6
       options: --user root
     steps:
-      - name: Prepare feeds and build slim CUPS daemon package
+      - name: Prepare feeds and build slim CUPS daemon + urf2pdf filter
         run: |
           set -e
           cd /builder
@@ -19,245 +19,187 @@ jobs:
           cp -r feeds/packages/libs/libcups/* package/cups/
           ./scripts/feeds uninstall libcups
 
-          cat << 'EOF' >> package/cups/Makefile
+          # Lightweight native C filter: converts Apple Raster (image/urf) -> PDF 1.4 using zlib
+          cat << 'EOF' > package/cups/files/urf2pdf.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <stdint.h>
+          #include <string.h>
+          #include <zlib.h>
 
-          TARGET_CFLAGS += -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=int-conversion
-
-          define Package/cups
-            SECTION:=net
-            CATEGORY:=Network
-            SUBMENU:=Printing
-            TITLE:=Common UNIX Printing System (CUPS daemon + libraries)
-            DEPENDS:=+libopenssl +libstdcpp +libusb-1.0 +zlib +libpng +libjpeg-turbo
-            PROVIDES:=libcups libcupsimage
-          endef
-
-          define Package/cups/install
-          	for d in ppdc scheduler backend systemv conf data; do \
-          		$(MAKE) -C $(PKG_BUILD_DIR)/$$$$d \
-          			$(TARGET_CONFIGURE_OPTS) \
-          			CFLAGS="$(TARGET_CFLAGS) -I$(PKG_BUILD_DIR) -I$(STAGING_DIR)/usr/include -I$(STAGING_DIR)/usr/include/libusb-1.0" \
-          			CXXFLAGS="$(TARGET_CXXFLAGS) -I$(PKG_BUILD_DIR) -I$(STAGING_DIR)/usr/include" \
-          			LDFLAGS="$(TARGET_LDFLAGS) -L$(PKG_BUILD_DIR)/cups -L$(PKG_BUILD_DIR)/filter -L$(PKG_BUILD_DIR)/ppdc -L$(STAGING_DIR)/usr/lib" \
-          			LIBUSB="-lusb-1.0" \
-          			DSTROOT="$(PKG_INSTALL_DIR)" \
-          			STRIP="/bin/true" \
-          			all install || exit 1; \
-          	done
-          	$(INSTALL_DIR) $(1)/usr/lib $(1)/usr/sbin $(1)/usr/lib/cups/backend $(1)/usr/lib/cups/daemon $(1)/etc/cups $(1)/etc/init.d $(1)/usr/share/cups
-          	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libcups*.so* $(1)/usr/lib/
-          	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/cupsd $(1)/usr/sbin/
-          	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/cups/backend/socket $(1)/usr/lib/cups/backend/
-          	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/cups/backend/ipp $(1)/usr/lib/cups/backend/
-          	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/cups/daemon/cups-exec $(1)/usr/lib/cups/daemon/
-          	$(CP) $(PKG_INSTALL_DIR)/etc/cups/. $(1)/etc/cups/ || true
-          	$(CP) $(PKG_INSTALL_DIR)/usr/share/cups/mime $(1)/usr/share/cups/ || true
-          	$(INSTALL_BIN) ./files/cupsd.init $(1)/etc/init.d/cupsd
-          	test -x $(1)/usr/sbin/cupsd
-          endef
-
-          $(eval $(call BuildPackage,cups))
-          EOF
-
-          cat << 'EOF' > package/cups/files/cupsd.init
-          #!/bin/sh /etc/rc.common
-          START=60
-          USE_PROCD=1
-
-          start_service() {
-          	mkdir -p /tmp/cups /tmp/cups/cache /tmp/cups/state /var/log/cups /var/cache/cups /var/run/cups
-          	chmod 777 /tmp/cups
-          	procd_open_instance
-          	procd_set_param command /usr/sbin/cupsd -f
-          	procd_set_param respawn
-          	procd_close_instance
+          static uint32_t read_be32(FILE *f, int *ok) {
+              uint8_t b[4];
+              if (fread(b, 1, 4, f) != 4) { *ok = 0; return 0; }
+              return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
           }
-          EOF
-          chmod +x package/cups/files/cupsd.init
 
-          cat << 'EOF' > .config
-          CONFIG_TARGET_ipq40xx=y
-          CONFIG_TARGET_ipq40xx_generic=y
-          CONFIG_ALL_KMODS=n
-          CONFIG_ALL_NONSHARED=n
-          CONFIG_PACKAGE_cups=m
-          EOF
-          make defconfig
-          make package/cups/compile -j$(nproc) || make package/cups/compile -j1 V=s
+          int main(int argc, char **argv) {
+              FILE *in = stdin;
+              if (argc >= 7 && argv[6][0] != '\0') {
+                  in = fopen(argv[6], "rb");
+                  if (!in) { perror("open input"); return 1; }
+              }
 
-          mkdir -p /__w/cups-pkgs
-          find bin/packages -name "cups-*.apk" -exec cp {} /__w/cups-pkgs/ \;
+              char magic[8];
+              if (fread(magic, 1, 8, in) != 8 || memcmp(magic, "UNIRAST", 7) != 0) {
+                  fprintf(stderr, "ERROR: Not a UNIRAST stream\n");
+                  if (in != stdin) fclose(in);
+                  return 1;
+              }
 
-      - name: Upload compiled CUPS package
-        uses: actions/upload-artifact@v4
-        with:
-          name: cups-apks
-          path: /__w/cups-pkgs/*.apk
+              int ok = 1;
+              uint32_t page_count = read_be32(in, &ok);
+              if (!ok || page_count == 0) page_count = 1;
 
-  build-image:
-    needs: build-cups
-    runs-on: ubuntu-24.04
-    container:
-      image: ghcr.io/openwrt/imagebuilder:ipq40xx-generic-25.12.6
-      options: --user root
-    steps:
-      - name: Download compiled CUPS package
-        uses: actions/download-artifact@v4
-        with:
-          name: cups-apks
-          path: /builder/packages
+              /* Store compressed page streams and dimensions */
+              uint32_t *widths = calloc(page_count + 16, sizeof(uint32_t));
+              uint32_t *heights = calloc(page_count + 16, sizeof(uint32_t));
+              uint32_t *dpis = calloc(page_count + 16, sizeof(uint32_t));
+              uint8_t **zbufs = calloc(page_count + 16, sizeof(uint8_t *));
+              uLongf *zlens = calloc(page_count + 16, sizeof(uLongf));
+              uint32_t cap = page_count + 16;
+              uint32_t pages = 0;
 
-      - name: Bake custom AirPrint, CUPS, and 5G Wi-Fi bridge configs into rootfs
-        run: |
-          set -e
-          mkdir -p /builder/custom-files/etc/cups \
-                   /builder/custom-files/etc/avahi/services \
-                   /builder/custom-files/etc/uci-defaults
+              while (1) {
+                  uint8_t hdr[32];
+                  size_t r = fread(hdr, 1, 32, in);
+                  if (r == 0) break;
+                  if (r != 32) { fprintf(stderr, "WARN: Truncated URF page header\n"); break; }
 
-          # 1. CUPS RAM spooling & paths
-          cat << 'EOF' > /builder/custom-files/etc/cups/cups-files.conf
-          User nobody
-          Group nogroup
-          SystemGroup root
-          TempDir /tmp/cups
-          RequestRoot /tmp/cups
-          CacheDir /tmp/cups/cache
-          StateDir /tmp/cups/state
-          AccessLog /tmp/cups/access_log
-          ErrorLog /tmp/cups/error_log
-          PageLog /tmp/cups/page_log
-          ServerRoot /etc/cups
-          DataDir /usr/share/cups
-          DocumentRoot /usr/share/doc/cups
-          ServerBin /usr/lib/cups
-          EOF
+                  uint8_t bpp = hdr[0];        /* 8 = Gray8, 24 = RGB24, 32 = CMYK32 */
+                  uint8_t colorspace = hdr[1]; /* 0 = sGray, 1 = sRGB, 4 = Gray */
+                  uint32_t width = ((uint32_t)hdr[12] << 24) | ((uint32_t)hdr[13] << 16) | ((uint32_t)hdr[14] << 8) | hdr[15];
+                  uint32_t height = ((uint32_t)hdr[16] << 24) | ((uint32_t)hdr[17] << 16) | ((uint32_t)hdr[18] << 8) | hdr[19];
+                  uint32_t dpi = ((uint32_t)hdr[20] << 24) | ((uint32_t)hdr[21] << 16) | ((uint32_t)hdr[22] << 8) | hdr[23];
+                  if (dpi == 0) dpi = 300;
+                  (void)colorspace;
 
-          # 2. CUPS daemon config (Port 631, no duplicate Bonjour broadcast, no forced TLS)
-          cat << 'EOF' > /builder/custom-files/etc/cups/cupsd.conf
-          LogLevel warn
-          MaxLogSize 0
-          Port 631
-          ServerAlias *
-          Listen /var/run/cups/cups.sock
-          Browsing Off
-          BrowseLocalProtocols none
-          DefaultAuthType Basic
-          WebInterface Yes
-          DefaultEncryption Never
+                  int src_spp = (bpp == 24) ? 3 : (bpp == 32 ? 4 : 1);
+                  size_t gray_size = (size_t)width * (size_t)height;
+                  uint8_t *gray = malloc(gray_size);
+                  uint8_t *linebuf = malloc((size_t)width * src_spp);
+                  if (!gray || !linebuf) { fprintf(stderr, "ERROR: OOM\n"); return 1; }
+                  memset(gray, 0xFF, gray_size);
 
-          <Location />
-            Order allow,deny
-            Allow all
-          </Location>
+                  uint32_t y = 0;
+                  while (y < height) {
+                      int rep_c = fgetc(in);
+                      if (rep_c == EOF) break;
+                      uint32_t repeat = (uint32_t)rep_c + 1;
 
-          <Location /admin>
-            Order allow,deny
-            Allow all
-          </Location>
+                      uint32_t x = 0;
+                      while (x < width) {
+                          int code_c = fgetc(in);
+                          if (code_c == EOF) break;
+                          int8_t code = (int8_t)code_c;
+                          if (code == -128) {
+                              /* Fill remainder of line with white (0xFF) */
+                              while (x < width) {
+                                  for (int s = 0; s < src_spp; s++) linebuf[x * src_spp + s] = 0xFF;
+                                  x++;
+                              }
+                          } else if (code >= 0) {
+                              /* Repeat next pixel (code + 1) times */
+                              uint32_t run = (uint32_t)code + 1;
+                              uint8_t px[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+                              if (fread(px, 1, src_spp, in) != (size_t)src_spp) break;
+                              for (uint32_t k = 0; k < run && x < width; k++, x++) {
+                                  for (int s = 0; s < src_spp; s++) linebuf[x * src_spp + s] = px[s];
+                              }
+                          } else {
+                              /* Literal run of (-code + 1) pixels */
+                              uint32_t run = (uint32_t)(-code) + 1;
+                              for (uint32_t k = 0; k < run; k++) {
+                                  uint8_t px[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+                                  if (fread(px, 1, src_spp, in) != (size_t)src_spp) break;
+                                  if (x < width) {
+                                      for (int s = 0; s < src_spp; s++) linebuf[x * src_spp + s] = px[s];
+                                      x++;
+                                  }
+                              }
+                          }
+                      }
 
-          <Location /admin/conf>
-            AuthType Default
-            Require user @SYSTEM
-            Order allow,deny
-            Allow all
-          </Location>
+                      /* Convert line to 8-bit grayscale for HP P4014n monochrome laser */
+                      uint8_t *gline = malloc(width);
+                      for (uint32_t i = 0; i < width; i++) {
+                          if (src_spp == 1) {
+                              gline[i] = linebuf[i];
+                          } else if (src_spp == 3) {
+                              uint32_t r8 = linebuf[i * 3], g8 = linebuf[i * 3 + 1], b8 = linebuf[i * 3 + 2];
+                              gline[i] = (uint8_t)((77 * r8 + 150 * g8 + 29 * b8) >> 8);
+                          } else {
+                              gline[i] = (uint8_t)(255 - linebuf[i * 4 + 3]);
+                          }
+                      }
 
-          <Policy default>
-            JobPrivateAccess default
-            JobPrivateValues default
-            SubscriptionPrivateAccess default
-            SubscriptionPrivateValues default
-            <Limit Create-Job Print-Job Print-URI Validate-Job>
-              Order deny,allow
-            </Limit>
-            <Limit Send-Document Send-URI Hold-Job Release-Job Restart-Job Purge-Jobs Set-Job-Attributes Create-Job-Subscription Renew-Subscription Cancel-Subscription Get-Notifications Reprocess-Job Cancel-Current-Job Suspend-Current-Job Resume-Job Cancel-My-Jobs Close-Job CUPS-Move-Job CUPS-Get-Document>
-              Require user @OWNER @SYSTEM
-              Order deny,allow
-            </Limit>
-            <Limit CUPS-Add-Modify-Printer CUPS-Delete-Printer CUPS-Add-Modify-Class CUPS-Delete-Class CUPS-Set-Default CUPS-Get-Devices>
-              AuthType Default
-              Require user @SYSTEM
-              Order deny,allow
-            </Limit>
-            <Limit Pause-Printer Resume-Printer Enable-Printer Disable-Printer Pause-Printer-After-Current-Job Hold-New-Jobs Release-Held-New-Jobs Deactivate-Printer Activate-Printer Restart-Printer Shutdown-Printer Startup-Printer Promote-Job Schedule-Job-After Cancel-Jobs CUPS-Accept-Jobs CUPS-Reject-Jobs>
-              AuthType Default
-              Require user @SYSTEM
-              Order deny,allow
-            </Limit>
-            <Limit Cancel-Job CUPS-Authenticate-Job>
-              Require user @OWNER @SYSTEM
-              Order deny,allow
-            </Limit>
-            <Limit All>
-              Order deny,allow
-            </Limit>
-          </Policy>
-          EOF
+                      for (uint32_t r_i = 0; r_i < repeat && y < height; r_i++, y++) {
+                          memcpy(gray + (size_t)y * width, gline, width);
+                      }
+                      free(gline);
+                  }
+                  free(linebuf);
 
-          # 3. Pre-configured HP P4014 queue pointing to Ethernet port (192.168.55.2:9100)
-          cat << 'EOF' > /builder/custom-files/etc/cups/printers.conf
-          <DefaultPrinter AirPrinter>
-          UUID urn:uuid:2c3d0299-a136-493b-8462-6932bc648840
-          Info AirPrinter
-          Location HP P4014
-          DeviceURI socket://192.168.55.2:9100
-          State Idle
-          StateTime 1764134000
-          ConfigTime 1764134000
-          Type 4
-          Accepting Yes
-          Shared Yes
-          JobSheets none none
-          QuotaPeriod 0
-          PageLimit 0
-          KLimit 0
-          OpPolicy default
-          ErrorPolicy retry-job
-          </DefaultPrinter>
-          EOF
+                  uLongf zbound = compressBound(gray_size);
+                  uint8_t *zdata = malloc(zbound);
+                  if (!zdata || compress2(zdata, &zbound, gray, gray_size, 6) != Z_OK) {
+                      fprintf(stderr, "ERROR: zlib compress failed\n");
+                      return 1;
+                  }
+                  free(gray);
 
-          # 4. Avahi daemon config (IPv4 only on 5 GHz Wi-Fi client phy1-sta0)
-          cat << 'EOF' > /builder/custom-files/etc/avahi/avahi-daemon.conf
-          [server]
-          use-ipv4=yes
-          use-ipv6=no
-          allow-interfaces=phy1-sta0
-          check-response-ttl=no
-          use-iff-running=no
+                  if (pages >= cap) {
+                      cap *= 2;
+                      widths = realloc(widths, cap * sizeof(uint32_t));
+                      heights = realloc(heights, cap * sizeof(uint32_t));
+                      dpis = realloc(dpis, cap * sizeof(uint32_t));
+                      zbufs = realloc(zbufs, cap * sizeof(uint8_t *));
+                      zlens = realloc(zlens, cap * sizeof(uLongf));
+                  }
+                  widths[pages] = width;
+                  heights[pages] = height;
+                  dpis[pages] = dpi;
+                  zbufs[pages] = zdata;
+                  zlens[pages] = zbound;
+                  pages++;
+              }
 
-          [publish]
-          publish-addresses=yes
-          publish-hinfo=no
-          publish-workstation=no
-          publish-domain=yes
+              if (in != stdin) fclose(in);
+              if (pages == 0) return 1;
 
-          [reflector]
-          enable-reflector=no
+              /* Emit PDF 1.4 */
+              uint32_t max_objs = 3 + pages * 3;
+              long *offsets = calloc(max_objs + 1, sizeof(long));
+              printf("%%PDF-1.4\n%%\xE2\xE3\xCF\xD3\n");
 
-          [rlimits]
-          rlimit-core=0
-          rlimit-data=4194304
-          rlimit-fsize=0
-          rlimit-nofile=300
-          rlimit-stack=4194304
-          rlimit-nproc=3
-          EOF
+              offsets[1] = ftell(stdout);
+              printf("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
 
-          # 5. Avahi AirPrint service for monochrome HP P4014
-          cat << 'EOF' > /builder/custom-files/etc/avahi/services/airprint.service
-          <?xml version="1.0" standalone='no'?>
-          <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
-          <service-group>
-            <name>HP P4014</name>
-            <service>
-              <type>_ipp._tcp</type>
-              <subtype>_universal._sub._ipp._tcp</subtype>
-              <port>631</port>
-              <txt-record>txtvers=1</txt-record>
-              <txt-record>qtotal=1</txt-record>
-              <txt-record>rp=printers/AirPrinter</txt-record>
-              <txt-record>ty=HP P4014</txt-record>
-              <txt-record>adminurl=http://192.168.0</txt-record>
-              <txt-record>note=HP P4014</txt-record>
-              <txt-record>product=(GPL Ghostscript)</txt-record>
-              <txt-record>printer-state=3</txt-record>
+              offsets[2] = ftell(stdout);
+              printf("2 0 obj\n<< /Type /Pages /Kids [");
+              for (uint32_t p = 0; p < pages; p++) printf(" %u 0 R", 3 + p * 3);
+              printf(" ] /Count %u >>\nendobj\n", pages);
+
+              for (uint32_t p = 0; p < pages; p++) {
+                  uint32_t page_obj = 3 + p * 3;
+                  uint32_t cont_obj = page_obj + 1;
+                  uint32_t img_obj  = page_obj + 2;
+                  double pt_w = (double)widths[p] * 72.0 / (double)dpis[p];
+                  double pt_h = (double)heights[p] * 72.0 / (double)dpis[p];
+
+                  offsets[page_obj] = ftell(stdout);
+                  printf("%u 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] "
+                         "/Resources << /XObject << /Im0 %u 0 R >> >> /Contents %u 0 R >>\nendobj\n",
+                         page_obj, pt_w, pt_h, img_obj, cont_obj);
+
+                  char cstream[128];
+                  int clen = snprintf(cstream, sizeof(cstream), "q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q\n", pt_w, pt_h);
+                  offsets[cont_obj] = ftell(stdout);
+                  printf("%u 0 obj\n<< /Length %d >>\nstream\n%sendstream\nendobj\n", cont_obj, clen, cstream);
+
+                  offsets[img_obj] = ftell(stdout);
+                  printf("%u 0 obj\n<< /Type /XObject /Subtype /Image /Width %u /Height %u "
+                         "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %lu >>\nstream\n",
+                         img_obj, widths[p], heights[p], (unsigned long)zlens[p]);
+                  fwrite(zbufs[p], 1, zlens[p], stdout);
+                  printf("\nendstream\nendobj\n");
